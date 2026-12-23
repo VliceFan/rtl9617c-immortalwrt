@@ -1,5 +1,5 @@
 #
-# OpenWrt package: honk, built from the VlceFan/honk fork by the
+# OpenWrt package: honk, built from the VliceFan/honk fork by the
 # "Build honk-core (aarch64 musl)" job in .github/workflows/openwrt-builder.yml.
 #
 # Unlike the daeuniverse package feed, this package consumes the static musl
@@ -45,7 +45,7 @@ endef
 
 define Package/honk/description
   honk is a transparent proxy engine with an eBPF datapath. This build comes
-  from the VlceFan fork and enables the real TC/NFQUEUE and packet datapaths,
+  from the VliceFan fork and enables the real TC/NFQUEUE and packet datapaths,
   the Clash and native APIs, the embedded doona and doona-lite dashboards,
   jemalloc and the rprx protocol support. It is a static aarch64 musl binary.
   The kernel built by this repository supplies BTF and the required cgroup,

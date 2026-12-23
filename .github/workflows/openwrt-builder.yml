@@ -94,7 +94,7 @@ on:
         default: false
         type: boolean
       honk:
-        description: '可选插件：honk 透明代理（从 VlceFan/honk 源码编译静态核心，含 eBPF/doona/LuCI）'
+        description: '可选插件：honk 透明代理（从 VliceFan/honk 源码编译静态核心，含 eBPF/doona/LuCI）'
         required: false
         default: true
         type: boolean
@@ -223,7 +223,7 @@ jobs:
     - name: Checkout honk fork
       uses: actions/checkout@v5
       with:
-        repository: VlceFan/honk
+        repository: VliceFan/honk
         ref: ${{ github.event.inputs.honk_ref || 'main' }}
         path: honk-src
         fetch-depth: 0
@@ -237,7 +237,7 @@ jobs:
         short="$(git rev-parse --short=12 HEAD)"
         echo "sha=${sha}" >> "$GITHUB_OUTPUT"
         echo "short=${short}" >> "$GITHUB_OUTPUT"
-        echo "Honk source: VlceFan/honk@${sha}"
+        echo "Honk source: VliceFan/honk@${sha}"
         {
           echo "### honk 源码"
           echo ""
