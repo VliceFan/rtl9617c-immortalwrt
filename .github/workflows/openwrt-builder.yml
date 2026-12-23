@@ -207,13 +207,88 @@ permissions:
   contents: write   # 建 release / 传 assets / 打 tag
   actions: write    # 删除旧 workflow run
 jobs:
+  honk-ebpf:
+    # honk 的静态 musl 构建脚本使用上游 release 的两段式流程：先在 x86_64
+    # 编译与目标架构无关的 eBPF 对象（固定 nightly + rust-src + 官方 bpf-linker），
+    # 再交给 arm64 job 的 Alpine 构建内嵌进 honk-core。不能跳过这一步，
+    # 否则 build-musl.sh verify 会因找不到预构建 eBPF 对象而退出。
+    name: Build honk eBPF objects
+    if: ${{ github.event.inputs.honk != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      # 把这次解析到的完整提交交给后面的 arm64 job，避免 main 在两次
+      # checkout 之间移动导致 eBPF 对象和 honk-core 来自不同提交。
+      source_sha: ${{ steps.meta.outputs.sha }}
+
+    steps:
+    - name: Checkout honk fork for eBPF
+      uses: actions/checkout@v5
+      with:
+        repository: VliceFan/honk
+        ref: ${{ github.event.inputs.honk_ref || 'main' }}
+        path: honk-src-ebpf
+
+    - name: Record resolved honk commit
+      id: meta
+      working-directory: honk-src-ebpf
+      run: |
+        set -euo pipefail
+        echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+    - name: Read pinned eBPF Rust toolchain
+      id: toolchain
+      working-directory: honk-src-ebpf
+      run: |
+        set -euo pipefail
+        channel="$(sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' crates/honk-ebpf/rust-toolchain.toml)"
+        test -n "$channel"
+        echo "channel=${channel}" >> "$GITHUB_OUTPUT"
+        echo "eBPF Rust toolchain: ${channel}"
+
+    - name: Install pinned eBPF nightly
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+      with:
+        toolchain: ${{ steps.toolchain.outputs.channel }}
+        components: rust-src, llvm-tools
+
+    - name: Install pinned bpf-linker
+      working-directory: honk-src-ebpf
+      run: |
+        set -euo pipefail
+        sudo apt-get -qq update
+        sudo apt-get -qq install -y zstd
+        source .github/ci/pins.env
+        mkdir -p "$CARGO_HOME/bin"
+        curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
+          -o "$RUNNER_TEMP/bpf-linker.tar.zst" \
+          "https://github.com/aya-rs/bpf-linker/releases/download/v${BPF_LINKER_VERSION}/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
+        echo "${BPF_LINKER_SHA256}  $RUNNER_TEMP/bpf-linker.tar.zst" | sha256sum -c -
+        zstd -dc "$RUNNER_TEMP/bpf-linker.tar.zst" | tar -xf - -C "$CARGO_HOME/bin"
+        "$CARGO_HOME/bin/bpf-linker" --version
+
+    - name: Build and verify legacy-tc eBPF objects
+      working-directory: honk-src-ebpf
+      run: sh ci/ebpf-objects.sh build legacy-tc
+
+    - name: Upload honk eBPF objects
+      uses: actions/upload-artifact@main
+      with:
+        name: honk-ebpf-objects
+        path: honk-src-ebpf/crates/honk-ebpf/target/bpfel-unknown-none/release/prebuilt/
+        retention-days: 3
+        if-no-files-found: error
+
   honk:
     # 把 honk-core 的 Rust/eBPF 构建从 OpenWrt 固件编译中拆出来：
     #   - 用 GitHub 的 arm64 runner 和 honk 上游自己的 Alpine 静态 musl 配方；
     #   - 不与 OpenWrt 的交叉工具链 / 磁盘峰值互相抢资源；
     #   - 产物作为 artifact 交给 build job 安装进固件。
     name: Build honk-core (aarch64 musl)
-    if: ${{ github.event.inputs.honk != 'false' }}
+    needs: [honk-ebpf]
+    if: ${{ !cancelled() && needs.honk-ebpf.result == 'success' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     permissions:
@@ -224,9 +299,15 @@ jobs:
       uses: actions/checkout@v5
       with:
         repository: VliceFan/honk
-        ref: ${{ github.event.inputs.honk_ref || 'main' }}
+        ref: ${{ needs.honk-ebpf.outputs.source_sha }}
         path: honk-src
         fetch-depth: 0
+
+    - name: Download verified eBPF objects
+      uses: actions/download-artifact@main
+      with:
+        name: honk-ebpf-objects
+        path: honk-src/crates/honk-ebpf/target/bpfel-unknown-none/release/prebuilt
 
     - name: Record honk source revision
       id: honk_meta
@@ -300,7 +381,9 @@ jobs:
     # ponwrt 走 ImmortalWrt 主线（内核 6.18），用 24.04 而非模板默认的 22.04：
     # 22.04 的 gcc-11 / python3.10 编 6.18 内核与新版 host 工具时会踩坑
     needs: [honk]
-    if: ${{ !cancelled() && (needs.honk.result == 'success' || needs.honk.result == 'skipped') }}
+    # skipped 只有在用户明确关闭 honk 时才允许继续；上游 honk/eBPF job
+    # 失败导致的 skipped 不能悄悄产出「没有 honk 的固件」。
+    if: ${{ !cancelled() && (needs.honk.result == 'success' || (needs.honk.result == 'skipped' && github.event.inputs.honk == 'false')) }}
     runs-on: ubuntu-24.04
 
     steps:
