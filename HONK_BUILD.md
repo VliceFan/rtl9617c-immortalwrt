@@ -14,10 +14,10 @@
 3. `reuse_toolchain=true` 时优先复用工具链缓存；`upload_release=true` 时把固件发布到
    本仓库 Releases 并保留最近 3 个发布。
 
-> 工作流原有的 push 触发默认使用 `youhua_pt1500_h10_2p5g`（友华 PT1500-H10 2.5G）。
-> **机型不匹配时不要刷机**；请从 Actions 手动运行并选择你的实际机型。固件名为
-> `immortalwrt-taurus-generic-youhua_pt1500_h10_2p5g-squashfs-sysupgrade.itb`
-> 一类的形式，刷机前请核对 Release 说明或 Artifact 名里的机型。
+当前仓库的 push / 默认手动触发使用 `youhua_pt1570_h10_cu_2p5g`（友华 PT1570-H10-CU
+2.5G，Wi-Fi 6 + WFO + FXS）。**其他机型不要刷这个默认固件**；请从 Actions 手动运行
+并选择实际机型。固件名会包含所选机型（例如 `...youhua_pt1570_h10_cu_2p5g...itb`），
+刷机前请核对 Release 说明或 Artifact 名里的机型。
 
 一次运行有三个 job：
 
