@@ -17,7 +17,7 @@ include $(TOPDIR)/rules.mk
 PKG_NAME:=honk
 PKG_VERSION:=$(strip $(shell cat $(PKG_DIR)/prebuilt/VERSION 2>/dev/null))
 ifeq ($(strip $(PKG_VERSION)),)
-  PKG_VERSION:=0.1.0_git-unknown
+  PKG_VERSION:=0.1.0_git
 endif
 PKG_RELEASE:=1
 

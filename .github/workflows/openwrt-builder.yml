@@ -401,6 +401,8 @@ jobs:
       if: env.HONK_ENABLED == 'true'
       run: |
         set -euo pipefail
+        # actions/upload-artifact 不保留 Unix 可执行位，下载后必须先恢复。
+        chmod 0755 honk-artifact/honk-core
         test -x honk-artifact/honk-core
         install -m 0755 honk-artifact/honk-core package/custom/honk/prebuilt/honk-core
         cp honk-artifact/LICENSE package/custom/honk/prebuilt/LICENSE
