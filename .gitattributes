@@ -1,4 +1,3 @@
-* -text
-*.patch whitespace=-indent-with-non-tab,-space-before-tab,-tab-in-indent,-trailing-space
-*.dts text eol=lf
-*.dts[io] text eol=lf
+# Vendored upstream packages must stay Unix text on every checkout platform.
+# A CRLF shebang (`#!/bin/sh\r`) makes rpcd/init return 127 on the router.
+package/custom/** text eol=lf

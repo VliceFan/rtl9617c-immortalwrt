@@ -414,6 +414,25 @@ jobs:
         (cd package/custom/honk/prebuilt && sha256sum -c "$GITHUB_WORKSPACE/honk-artifact/SHA256SUMS")
         file package/custom/honk/prebuilt/honk-core
 
+    - name: 校验本地包的脚本换行与可执行位
+      run: |
+        set -euo pipefail
+        # 在 Windows 上复制进来的上游脚本容易被 core.autocrlf 变成 CRLF。
+        # 带 `#!/bin/sh\r` shebang 或带 \r 的脚本会让内核/rpcd 执行失败并返回 127。
+        # .gitattributes 已把它固定为 LF，这里再在编译前硬校验一次。
+        if grep -rIl $'\r' package/custom; then
+          echo "::error::package/custom 中仍有 CRLF 文件（见上方列表），脚本会无法执行"
+          exit 1
+        fi
+        for f in \
+          package/custom/honk/files/honk.init \
+          package/custom/honk/files/honk.uci-defaults \
+          package/custom/luci-lib-daeuniverse/root/usr/libexec/daeuniverse-pkg; do
+          test -x "$f" || { echo "::error::$f 缺少可执行位"; exit 1; }
+          test "$(head -c 2 "$f")" = '#!' || { echo "::error::$f 缺少 shebang"; exit 1; }
+          echo "  ✅ LF + executable + shebang: $f"
+        done
+
     - name: 环境自检
       run: |
         echo "=========================================="
@@ -1225,9 +1244,15 @@ jobs:
         echo "固件 rootfs: $root"
         for f in \
           usr/bin/honk-core etc/init.d/honk etc/config/honk etc/honk/config.dae \
-          usr/share/honk/geoip.dat usr/share/honk/geosite.dat; do
+          usr/libexec/daeuniverse-pkg usr/share/honk/geoip.dat usr/share/honk/geosite.dat; do
           if [ ! -e "${root}/${f}" ]; then
             echo "::error::固件 rootfs 缺少 /${f}"
+            exit 1
+          fi
+        done
+        for f in usr/libexec/daeuniverse-pkg etc/init.d/honk etc/uci-defaults/90-honk-autostart; do
+          if [ ! -x "${root}/${f}" ] || grep -q $'\r' "${root}/${f}"; then
+            echo "::error::固件中的脚本不是可执行 LF 文件: /${f}"
             exit 1
           fi
         done
