@@ -12,6 +12,8 @@
 #       true | false（PON/PE/QoS-v2/IPTV/状态挂件默认 true，QoS-v1/MultiWAN 默认 false）
 #   OPT_OPENCLASH / OPT_PASSWALL2 / OPT_MOSDNS / OPT_LUCKY / OPT_WIREGUARD
 #       true | false（默认 false）
+#   OPT_HONK
+#       true | false（默认 true；静态 aarch64 musl honk-core + LuCI）
 #   EXTRA_PACKAGES
 #       空格 / 逗号分隔的额外 package 名
 #   OPTIONAL_PACKAGES_FILE
@@ -139,6 +141,17 @@ if [ "${OPT_WIREGUARD:-false}" = "true" ]; then
   enable_pkg kmod-wireguard
   enable_pkg wireguard-tools
   enable_pkg luci-proto-wireguard
+fi
+
+if [ "${OPT_HONK:-true}" = "true" ]; then
+  echo "--- 插件: honk + doona（真实 eBPF 数据面）---"
+  # honk-core（含 eBPF 对象和内嵌 doona / doona-lite）由独立的 honk job
+  # 从 VlceFan/honk 源码编译为静态 aarch64 musl，再放入 package/custom/honk/prebuilt。
+  # 内核依赖（kmod-* / geo）由 honk 的 DEPENDS 自动带入并由工作流显式校验。
+  enable_pkg honk
+  enable_pkg luci-app-honk
+  enable_pkg luci-lib-daeuniverse
+  enable_pkg luci-i18n-daeuniverse-zh-cn
 fi
 
 if [ -n "${EXTRA_PACKAGES:-}" ]; then

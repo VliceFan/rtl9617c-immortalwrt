@@ -93,6 +93,16 @@ on:
         required: false
         default: false
         type: boolean
+      honk:
+        description: '可选插件：honk 透明代理（从 VlceFan/honk 源码编译静态核心，含 eBPF/doona/LuCI）'
+        required: false
+        default: true
+        type: boolean
+      honk_ref:
+        description: 'honk 源码 Git 引用（默认 main；可填分支、标签或提交 SHA 来固定版本）'
+        required: false
+        default: 'main'
+        type: string
       extra_packages:
         description: '额外编译的 package（空格或逗号分隔，如 luci-app-ttyd kmod-usb-storage；插件请优先用上面的勾选项）'
         required: false
@@ -185,6 +195,7 @@ env:
   UPLOAD_RELEASE: ${{ github.event.inputs.upload_release || 'true' }}
   # 复用工具链：true = 工具链没变就吃缓存（默认）；false = 忽略缓存强制重编工具链
   REUSE_TOOLCHAIN: ${{ github.event.inputs.reuse_toolchain || 'true' }}
+  HONK_ENABLED: ${{ github.event.inputs.honk || 'true' }}
 
   TZ: Asia/Shanghai
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -196,14 +207,125 @@ permissions:
   contents: write   # 建 release / 传 assets / 打 tag
   actions: write    # 删除旧 workflow run
 jobs:
+  honk:
+    # 把 honk-core 的 Rust/eBPF 构建从 OpenWrt 固件编译中拆出来：
+    #   - 用 GitHub 的 arm64 runner 和 honk 上游自己的 Alpine 静态 musl 配方；
+    #   - 不与 OpenWrt 的交叉工具链 / 磁盘峰值互相抢资源；
+    #   - 产物作为 artifact 交给 build job 安装进固件。
+    name: Build honk-core (aarch64 musl)
+    if: ${{ github.event.inputs.honk != 'false' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    permissions:
+      contents: read
+
+    steps:
+    - name: Checkout honk fork
+      uses: actions/checkout@v5
+      with:
+        repository: VlceFan/honk
+        ref: ${{ github.event.inputs.honk_ref || 'main' }}
+        path: honk-src
+        fetch-depth: 0
+
+    - name: Record honk source revision
+      id: honk_meta
+      working-directory: honk-src
+      run: |
+        set -euo pipefail
+        sha="$(git rev-parse HEAD)"
+        short="$(git rev-parse --short=12 HEAD)"
+        echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+        echo "short=${short}" >> "$GITHUB_OUTPUT"
+        echo "Honk source: VlceFan/honk@${sha}"
+        {
+          echo "### honk 源码"
+          echo ""
+          echo "- 仓库：\`VliceFan/honk\`"
+          echo "- 提交：\`${sha}\`"
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Build full honk-core (static aarch64 musl)
+      working-directory: honk-src
+      run: |
+        set -euo pipefail
+        # 与 honk 上游 release.yml 的 full 一样的特性集合：真实 eBPF 数据面、
+        # Clash API、内嵌 doona/doona-lite 的 Native API、rprx 协议支持和 jemalloc。
+        doona_dir="$(bash ci/fetch-doona.sh)"
+        export HONK_DOONA_DIR="$doona_dir"
+        bash ci/build-musl.sh honk-core --no-default-features \
+          --features ebpf,rprx,clash-api,native-ui,jemalloc
+
+    - name: Verify and stage honk-core
+      working-directory: honk-src
+      run: |
+        set -euo pipefail
+        bin="target/aarch64-unknown-linux-musl/release/honk-core"
+        test -x "$bin"
+        # build-musl.sh 已检查 PT_INTERP / DT_NEEDED；这里再留一份可读记录。
+        file "$bin"
+        if readelf -l "$bin" | grep -q INTERP; then
+          echo "::error::honk-core 不是静态二进制"
+          exit 1
+        fi
+        if readelf -d "$bin" 2>/dev/null | grep -q NEEDED; then
+          echo "::error::honk-core 仍依赖动态库"
+          exit 1
+        fi
+        version="$("$bin" --version)"
+        echo "honk version: ${version}"
+        short="${{ steps.honk_meta.outputs.short }}"
+        out="$GITHUB_WORKSPACE/honk-artifact"
+        mkdir -p "$out"
+        install -m 0755 "$bin" "$out/honk-core"
+        cp LICENSE "$out/LICENSE"
+        printf '%s\n' "0.1.0_git${short}" > "$out/VERSION"
+        printf '%s\n' "$version" > "$out/HONK_VERSION"
+        printf '%s\n' "${{ steps.honk_meta.outputs.sha }}" > "$out/SOURCE_SHA"
+        (
+          cd "$out"
+          sha256sum honk-core LICENSE > SHA256SUMS
+        )
+        cat "$out/SHA256SUMS"
+
+    - name: Upload honk-core artifact
+      uses: actions/upload-artifact@main
+      with:
+        name: honk-core-aarch64-musl
+        path: honk-artifact/
+        retention-days: 7
+        if-no-files-found: error
+
   build:
     # ponwrt 走 ImmortalWrt 主线（内核 6.18），用 24.04 而非模板默认的 22.04：
     # 22.04 的 gcc-11 / python3.10 编 6.18 内核与新版 host 工具时会踩坑
+    needs: [honk]
+    if: ${{ !cancelled() && (needs.honk.result == 'success' || needs.honk.result == 'skipped') }}
     runs-on: ubuntu-24.04
 
     steps:
     - name: Checkout
       uses: actions/checkout@main
+
+    - name: Download honk-core artifact
+      if: env.HONK_ENABLED == 'true'
+      uses: actions/download-artifact@main
+      with:
+        name: honk-core-aarch64-musl
+        path: honk-artifact
+
+    - name: Install honk-core into local package
+      if: env.HONK_ENABLED == 'true'
+      run: |
+        set -euo pipefail
+        test -x honk-artifact/honk-core
+        install -m 0755 honk-artifact/honk-core package/custom/honk/prebuilt/honk-core
+        cp honk-artifact/LICENSE package/custom/honk/prebuilt/LICENSE
+        cp honk-artifact/VERSION package/custom/honk/prebuilt/VERSION
+        echo "HONK_SOURCE_SHA=$(cat honk-artifact/SOURCE_SHA)" >> "$GITHUB_ENV"
+        echo "HONK_BUILT_VERSION=$(cat honk-artifact/HONK_VERSION)" >> "$GITHUB_ENV"
+        (cd package/custom/honk/prebuilt && sha256sum -c "$GITHUB_WORKSPACE/honk-artifact/SHA256SUMS")
+        file package/custom/honk/prebuilt/honk-core
 
     - name: 环境自检
       run: |
@@ -352,6 +474,7 @@ jobs:
         OPT_MOSDNS: ${{ github.event.inputs.mosdns || 'false' }}
         OPT_LUCKY: ${{ github.event.inputs.lucky || 'false' }}
         OPT_WIREGUARD: ${{ github.event.inputs.wireguard || 'false' }}
+        OPT_HONK: ${{ github.event.inputs.honk || 'true' }}
         EXTRA_PACKAGES: ${{ github.event.inputs.extra_packages || '' }}
         OPTIONAL_PACKAGES_FILE: ${{ runner.temp }}/optional-packages.txt
       run: |
@@ -635,6 +758,54 @@ jobs:
         fi
         echo "✅ 可选插件/额外包校验通过: $(tr '\n' ' ' < "$OPTIONAL_PACKAGES_FILE")"
 
+    - name: 校验 honk 的 defconfig 与内核基础选项
+      if: env.HONK_ENABLED == 'true'
+      run: |
+        cd openwrt
+        bad=0
+
+        # 包依赖不能靠「DEPENDS 写了」来相信：defconfig 对不存在/不可满足的
+        # 包会静默丢弃。逐个核对真正被选中的运行时、LuCI、内核模块和地理数据。
+        for pkg in \
+          honk luci-app-honk luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn \
+          kmod-veth kmod-tun kmod-sched-core kmod-sched-bpf \
+          kmod-nft-core kmod-nft-queue kmod-nfnetlink-queue kmod-nf-conntrack \
+          v2ray-geoip v2ray-geosite; do
+          if grep -qx "CONFIG_PACKAGE_${pkg}=y" .config; then
+            echo "  ✅ ${pkg}"
+          else
+            echo "::error::honk 所需包未生效: CONFIG_PACKAGE_${pkg}=y"
+            grep -E "CONFIG_PACKAGE_${pkg}=" .config || true
+            bad=1
+          fi
+        done
+
+        # 顶层 CONFIG_KERNEL_* 会在内核配置末尾覆盖 target 片段；BTF 依赖
+        # DEBUG_INFO && !DEBUG_INFO_REDUCED，所以三者要一起验。
+        for sym in \
+          CONFIG_KERNEL_CGROUPS CONFIG_KERNEL_CGROUP_BPF \
+          CONFIG_KERNEL_DEBUG_INFO CONFIG_KERNEL_DEBUG_INFO_BTF \
+          CONFIG_KERNEL_XDP_SOCKETS CONFIG_DWARVES; do
+          if grep -qx "${sym}=y" .config; then
+            echo "  ✅ ${sym}"
+          else
+            echo "::error::honk 内核前提未生效: ${sym}=y"
+            grep -E "${sym#CONFIG_KERNEL_}" .config || true
+            bad=1
+          fi
+        done
+        if grep -qx '# CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set' .config; then
+          echo "  ✅ CONFIG_KERNEL_DEBUG_INFO_REDUCED 已关闭"
+        else
+          echo "::error::CONFIG_KERNEL_DEBUG_INFO_REDUCED 必须是 not set，否则 BTF 会被静默丢弃"
+          grep -E 'CONFIG_KERNEL_DEBUG_INFO_REDUCED' .config || true
+          bad=1
+        fi
+        if [ "${bad}" -ne 0 ]; then
+          exit 1
+        fi
+        echo "✅ honk 包与内核基础选项均已在 defconfig 中生效"
+
     # =========================================================
     # 工具链缓存
     #
@@ -891,6 +1062,91 @@ jobs:
         echo "DEVICE_NAME=_${DN}" >> "$GITHUB_ENV"
         echo "FILE_DATE=_$(date +"%Y%m%d%H%M")" >> "$GITHUB_ENV"
 
+    - name: 校验 honk 内核 BTF 与固件实际内容
+      if: steps.compile.outputs.status == 'success' && env.HONK_ENABLED == 'true'
+      run: |
+        set -euo pipefail
+        cd openwrt
+        shopt -s nullglob
+
+        # make defconfig 能通过不代表最终内核真的带 BTF。检查实际构建内核的
+        # .config、vmlinux 的 .BTF 段，以及最终安装进设备 rootfs 的 honk。
+        linux_dirs=(build_dir/target-*/linux-*/linux-*)
+        if [ "${#linux_dirs[@]}" -eq 0 ]; then
+          echo "::error::找不到实际的内核构建目录 build_dir/target-*/linux-*/linux-*"
+          find build_dir -maxdepth 3 -type d | head -40
+          exit 1
+        fi
+        linux_dir="${linux_dirs[0]}"
+        kconf="${linux_dir}/.config"
+        test -f "$kconf"
+        echo "内核配置: $kconf"
+
+        for sym in \
+          CONFIG_CGROUPS CONFIG_CGROUP_BPF CONFIG_BPF CONFIG_BPF_SYSCALL CONFIG_BPF_JIT \
+          CONFIG_NET_SCHED CONFIG_NET_CLS_ACT CONFIG_NET_XGRESS CONFIG_NET_NS \
+          CONFIG_DEBUG_INFO_BTF CONFIG_XDP_SOCKETS; do
+          if grep -Eq "^${sym}=[ym]$" "$kconf"; then
+            grep -E "^${sym}=" "$kconf"
+          else
+            echo "::error::最终内核缺少 ${sym}=y|m"
+            exit 1
+          fi
+        done
+        if grep -qx '# CONFIG_DEBUG_INFO_REDUCED is not set' "$kconf"; then
+          echo "✅ CONFIG_DEBUG_INFO_REDUCED is not set"
+        else
+          echo "::error::最终内核启用了 DEBUG_INFO_REDUCED 或该项缺失"
+          grep -E 'DEBUG_INFO_REDUCED' "$kconf" || true
+          exit 1
+        fi
+        for sym in \
+          CONFIG_NF_TABLES CONFIG_NF_TABLES_INET CONFIG_NFT_CT CONFIG_NFT_QUEUE \
+          CONFIG_NETFILTER_NETLINK_QUEUE CONFIG_VETH CONFIG_TUN CONFIG_NET_CLS_BPF \
+          CONFIG_NET_ACT_BPF CONFIG_NET_SCH_INGRESS; do
+          if grep -Eq "^${sym}=[ym]$" "$kconf"; then
+            grep -E "^${sym}=" "$kconf"
+          else
+            echo "::error::最终内核缺少 honk 所需模块 ${sym}=y|m"
+            exit 1
+          fi
+        done
+
+        vmlinux="${linux_dir}/vmlinux"
+        test -s "$vmlinux"
+        readelf -SW "$vmlinux" | grep -E '\.BTF([[:space:]]|_)|\.BTF_ids'
+        if ! readelf -SW "$vmlinux" | grep -Eq '[[:space:]]\.BTF[[:space:]]+PROGBITS'; then
+          echo "::error::实际构建的 vmlinux 没有 .BTF 段，honk 的 CO-RE 无法工作"
+          exit 1
+        fi
+
+        core="$(find build_dir -type f -path '*/usr/bin/honk-core' -print -quit)"
+        if [ -z "${core}" ]; then
+          echo "::error::最终 rootfs 中没有 /usr/bin/honk-core（honk 未装入固件）"
+          find build_dir -type f -name 'honk-*.apk' | head -10 || true
+          exit 1
+        fi
+        root="${core%/usr/bin/honk-core}"
+        echo "固件 rootfs: $root"
+        for f in \
+          usr/bin/honk-core etc/init.d/honk etc/config/honk etc/honk/config.dae \
+          usr/share/honk/geoip.dat usr/share/honk/geosite.dat; do
+          if [ ! -e "${root}/${f}" ]; then
+            echo "::error::固件 rootfs 缺少 /${f}"
+            exit 1
+          fi
+        done
+        if readelf -h "${core}" | grep -q 'AArch64' && ! readelf -l "${core}" | grep -q 'program interpreter'; then
+          file "${core}"
+          echo "honk-core SHA256: $(sha256sum "${core}" | awk '{print $1}')"
+          echo "honk-core bytes: $(stat -c %s "${core}")"
+        else
+          echo "::error::rootfs 中的 honk-core 不是静态 aarch64 可执行文件"
+          file "${core}"
+          exit 1
+        fi
+        echo "✅ 最终内核含 .BTF，honk-core/LuCI/geo/init 脚本均已进入设备 rootfs"
+
     - name: Save toolchain cache
       # 保存条件 = 「key 没有精确存在」（cache-hit != 'true'）。
       #
@@ -959,6 +1215,12 @@ jobs:
           echo "- 源码: ${SOURCE}@${REPO_BRANCH}"
           echo "- SoC: \`${SOC}\`"
           echo "- 机型: \`${PROFILE}\`"
+          if [ "${HONK_ENABLED}" = "true" ]; then
+            echo "- honk: \`VliceFan/honk@${HONK_SOURCE_SHA:-unknown}\`（${HONK_BUILT_VERSION:-unknown}；静态 aarch64 musl，full：eBPF + Clash/Native API + doona + jemalloc + rprx）"
+            echo "- 内核 BTF 与 honk 依赖：已在构建后校验（.BTF 段 + 内核配置 + rootfs）"
+          else
+            echo "- honk: 本次未启用"
+          fi
           echo "- 构建: $(date +'%Y-%m-%d %H:%M:%S %Z')"
         } > release.txt
         echo "status=success" >> "$GITHUB_OUTPUT"
