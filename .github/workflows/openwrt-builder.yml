@@ -429,8 +429,14 @@ jobs:
           package/custom/honk/files/honk.uci-defaults \
           package/custom/luci-lib-daeuniverse/root/usr/libexec/daeuniverse-pkg; do
           test -x "$f" || { echo "::error::$f 缺少可执行位"; exit 1; }
+          echo "  ✅ LF + executable: $f"
+        done
+        # honk.uci-defaults is sourced by default_postinst, so it intentionally
+        # has no shebang. Only the two directly executed programs need one.
+        for f in \
+          package/custom/honk/files/honk.init \
+          package/custom/luci-lib-daeuniverse/root/usr/libexec/daeuniverse-pkg; do
           test "$(head -c 2 "$f")" = '#!' || { echo "::error::$f 缺少 shebang"; exit 1; }
-          echo "  ✅ LF + executable + shebang: $f"
         done
 
     - name: 环境自检
