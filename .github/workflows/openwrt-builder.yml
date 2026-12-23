@@ -360,7 +360,9 @@ jobs:
         mkdir -p "$out"
         install -m 0755 "$bin" "$out/honk-core"
         cp LICENSE "$out/LICENSE"
-        printf '%s\n' "0.1.0_git${short}" > "$out/VERSION"
+        # apk 的版本号语法不接受 `_git<sha>`；源码提交单独记录在 SOURCE_SHA
+        # 和 HONK_VERSION，包元数据使用 Cargo.toml 的正式版本。
+        printf '%s\n' "0.1.0" > "$out/VERSION"
         printf '%s\n' "$version" > "$out/HONK_VERSION"
         printf '%s\n' "${{ steps.honk_meta.outputs.sha }}" > "$out/SOURCE_SHA"
         (
@@ -1205,7 +1207,15 @@ jobs:
           exit 1
         fi
 
-        core="$(find build_dir -type f -path '*/usr/bin/honk-core' -print -quit)"
+        # 包安装先进入 staging_dir 的 root-<board>；build_dir 里的 per-device
+        # rootfs 是后续生成镜像时才复制出来的。两处都要找，避免仅因检查路径
+        # 写窄而把已正确装进固件的 honk 判成缺失。
+        root_dirs=(staging_dir/target-*/root-* build_dir/target-*/root-*)
+        if [ "${#root_dirs[@]}" -eq 0 ]; then
+          echo "::error::找不到最终设备 rootfs 目录（staging_dir 或 build_dir 下的 root-*）"
+          exit 1
+        fi
+        core="$(find "${root_dirs[@]}" -type f -path '*/usr/bin/honk-core' -print -quit)"
         if [ -z "${core}" ]; then
           echo "::error::最终 rootfs 中没有 /usr/bin/honk-core（honk 未装入固件）"
           find build_dir -type f -name 'honk-*.apk' | head -10 || true

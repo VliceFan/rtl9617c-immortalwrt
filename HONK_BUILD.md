@@ -48,6 +48,8 @@ ebpf,rprx,clash-api,native-ui,jemalloc
 bpf-linker 与 doona 的版本均读取检出提交中的 `rust-toolchain.toml`、
 `crates/honk-ebpf/rust-toolchain.toml` 与 `.github/ci/pins.env`，不是本仓库另写的漂移版本。
 Artifact 里的 `SOURCE_SHA`、`HONK_VERSION`、`VERSION` 与 `SHA256SUMS` 记录本次来源与校验和。
+其中 apk 包版本使用合法的 `0.1.0`，完整的源码提交另存在 `SOURCE_SHA`，不会用无效的
+`_git<sha>` 后缀冒充包版本。
 
 ## 编进内核的 honk 前提
 
