@@ -7,8 +7,7 @@
 # 本仓库（Actions-OpenWrt-RTL9617C）用途：
 #   把 crysister/rtl9617c-immortalwrt（默认 master 分支，也兼容 lyq1996/rtl9617c-openwrt refactor）编成固件，内置常用插件组合：
 #     - RTL9617C 全套原生 PON / PE / QoS-v2 / FXS / WFO（来自 feeds/rtl9617c）
-#     - luci-app-frpc + frpc（官方 luci / packages feed）
-#     - luci-app-zerotier（官方 OpenWrt luci 缺此包，从 immortalwrt/luci 稀疏拉取）+ zerotier（官方 packages feed）
+#     - frp 与 ZeroTier 不预装；旧的可选拉取逻辑保留但默认关闭
 #
 
 set -o pipefail
@@ -273,7 +272,7 @@ fi
 # 插件开关
 # 默认值可被环境变量覆盖（workflow_dispatch 的可选插件开关）
 # ---------------------------------------------------------
-ADD_ZEROTIER_LUCI="${ADD_ZEROTIER_LUCI:-true}"  # luci-app-zerotier（若上游 feeds 已用 immortalwrt/luci 则自动跳过防撞车）
+ADD_ZEROTIER_LUCI="${ADD_ZEROTIER_LUCI:-false}"  # 默认不装 ZeroTier；仅在显式指定时拉取 LuCI（若上游 feeds 已用 immortalwrt/luci 则跳过防撞车）
 
 ADD_PASSWALL2="${ADD_PASSWALL2:-false}"   # luci-app-passwall2
 ADD_OPENCLASH="${ADD_OPENCLASH:-false}"   # luci-app-openclash ⚠ 依赖 Ruby/Rust，编译极慢

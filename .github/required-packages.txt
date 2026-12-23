@@ -5,7 +5,7 @@
 #   !name               → 必须**不**启用（防撞车）
 #   # 开头 / 空行        → 忽略
 #
-# RTL9617C 公共基础包 + frpc + zerotier
+# RTL9617C 公共基础包（不预装 frp / ZeroTier）
 
 # 注：RTL9617C 组件（PON / PE / QoS / IPTV / MultiWAN / 状态挂件）由
 #     workflow_dispatch 的 rtl9617c_* 开关选择，不写进本必选清单；
@@ -13,12 +13,6 @@
 #     rtw89/WFO、FXS 仍由机型 DEVICE_PACKAGES 按硬件能力自动并入。
 
 # ---------------------------------------------------------------
-# for-zhangbin 插件组合
-luci-app-frpc
-frpc
-luci-app-zerotier
-zerotier
-
 # 硬件转发 / 隧道 / BBR 基础链路
 kmod-nf-flow
 kmod-nft-offload
@@ -31,6 +25,13 @@ kmod-tcp-bbr
 !luci-app-tailscale-community
 !luci-app-airoha-npu
 !luci-app-rtl9617c-qos
+# 默认固件不装 frp / ZeroTier；只有 extra_packages 显式点名才允许覆盖禁用。
+!frpc
+!luci-app-frpc
+!luci-i18n-frpc-zh-cn
+!zerotier
+!luci-app-zerotier
+!luci-i18n-zerotier-zh-cn
 
 # ---------------------------------------------------------------
 # 以下 80 个包从根目录 .config 自动合并（2026-12-06）
@@ -51,8 +52,6 @@ ucode-mod-lua
 !dnsmasq_full_ipset
 dnsmasq
 ip-full
-luci-i18n-frpc-zh-cn
-luci-i18n-zerotier-zh-cn
 luci-app-upnp
 luci-i18n-upnp-zh-cn
 kmod-nft-bridge
