@@ -3,6 +3,9 @@
 # "Upgrade" buttons. This is configuration only; the packages themselves are
 # fetched and verified by apk from https://openwrt.daeuniverse.org at runtime.
 #
+# $(CURDIR) is the buildroot root; resolve this package directory before includes.
+PKG_DIR:=$(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
+
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=daeuniverse-feed
