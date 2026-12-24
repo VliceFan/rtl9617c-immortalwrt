@@ -99,9 +99,9 @@ on:
         default: true
         type: boolean
       honk_ref:
-        description: 'honk 源码 Git 引用（默认 main；可填分支、标签或提交 SHA 来固定版本）'
+        description: 'honk 上游发布标签（默认 v0.1.0-beta.7；APK 版本号与二进制版本均从标签生成）'
         required: false
-        default: 'main'
+        default: 'v0.1.0-beta.7'
         type: string
       extra_packages:
         description: '额外编译的 package（空格或逗号分隔，如 luci-app-ttyd kmod-usb-storage；插件请优先用上面的勾选项）'
@@ -228,7 +228,7 @@ jobs:
       uses: actions/checkout@v5
       with:
         repository: VliceFan/honk
-        ref: ${{ github.event.inputs.honk_ref || 'main' }}
+        ref: ${{ github.event.inputs.honk_ref || 'v0.1.0-beta.7' }}
         path: honk-src-ebpf
 
     - name: Record resolved honk commit
@@ -302,6 +302,7 @@ jobs:
         ref: ${{ needs.honk-ebpf.outputs.source_sha }}
         path: honk-src
         fetch-depth: 0
+        fetch-tags: true
 
     - name: Download verified eBPF objects
       uses: actions/download-artifact@main
@@ -315,15 +316,42 @@ jobs:
       run: |
         set -euo pipefail
         sha="$(git rev-parse HEAD)"
-        short="$(git rev-parse --short=12 HEAD)"
+        tag="$(git describe --tags --exact-match --match 'v*' HEAD)"
+        # APK 版本语法与 SemVer 不同：v0.1.0-beta.7 要写成 0.1.0_beta7。
+        # 从实际检出的 tag 推导，保证包版本、二进制版本和上游发布一致。
+        case "$tag" in
+          v*-alpha.*|v*-beta.*|v*-rc.*)
+            base="${tag#v}"
+            base_version="${base%%-*}"
+            pre="${base#*-}"
+            kind="${pre%%.*}"
+            number="${pre##*.}"
+            apk_version="${base_version}_${kind}${number}"
+            ;;
+          v[0-9]*.[0-9]*.[0-9]*)
+            apk_version="${tag#v}"
+            ;;
+          *)
+            echo "::error::honk 发布标签格式不支持: $tag（请使用 vX.Y.Z 或 vX.Y.Z-beta.N 这类上游 tag）"
+            exit 1
+            ;;
+        esac
+        printf '%s' "$apk_version" | grep -Eq '^[0-9]+(\.[0-9]+)*(_[a-z]+[0-9]+)?$' || {
+          echo "::error::无法把 honk 标签 $tag 转成合法 APK 版本号: $apk_version"
+          exit 1
+        }
         echo "sha=${sha}" >> "$GITHUB_OUTPUT"
-        echo "short=${short}" >> "$GITHUB_OUTPUT"
+        echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+        echo "apk_version=${apk_version}" >> "$GITHUB_OUTPUT"
         echo "Honk source: VliceFan/honk@${sha}"
+        echo "Honk release: ${tag} (APK package version: ${apk_version})"
         {
           echo "### honk 源码"
           echo ""
           echo "- 仓库：\`VliceFan/honk\`"
           echo "- 提交：\`${sha}\`"
+          echo "- 发布标签：\`${tag}\`"
+          echo "- APK 包版本：\`${apk_version}-r1\`"
         } >> "$GITHUB_STEP_SUMMARY"
 
     - name: Build full honk-core (static aarch64 musl)
@@ -355,15 +383,21 @@ jobs:
         fi
         version="$("$bin" --version)"
         echo "honk version: ${version}"
-        short="${{ steps.honk_meta.outputs.short }}"
+        expected="honk-core ${{ steps.honk_meta.outputs.tag }}"
+        if [ "$version" != "$expected" ]; then
+          echo "::error::honk-core 版本不符：期望 '$expected'，实际 '$version'"
+          exit 1
+        fi
         out="$GITHUB_WORKSPACE/honk-artifact"
         mkdir -p "$out"
         install -m 0755 "$bin" "$out/honk-core"
         cp LICENSE "$out/LICENSE"
-        # apk 的版本号语法不接受 `_git<sha>`；源码提交单独记录在 SOURCE_SHA
-        # 和 HONK_VERSION，包元数据使用 Cargo.toml 的正式版本。
-        printf '%s\n' "0.1.0" > "$out/VERSION"
+        # 与官方 daeuniverse feed 同名的可比较 APK 版本（v0.1.0-beta.7 ->
+        # 0.1.0_beta7，PKG_RELEASE=1 后为 0.1.0_beta7-r1），后续发布的
+        # 0.1.0_beta8 等更高版本才能被 LuCI 的 apk upgrade 识别为升级。
+        printf '%s\n' "${{ steps.honk_meta.outputs.apk_version }}" > "$out/VERSION"
         printf '%s\n' "$version" > "$out/HONK_VERSION"
+        printf '%s\n' "${{ steps.honk_meta.outputs.tag }}" > "$out/SOURCE_TAG"
         printf '%s\n' "${{ steps.honk_meta.outputs.sha }}" > "$out/SOURCE_SHA"
         (
           cd "$out"
@@ -409,7 +443,9 @@ jobs:
         install -m 0755 honk-artifact/honk-core package/custom/honk/prebuilt/honk-core
         cp honk-artifact/LICENSE package/custom/honk/prebuilt/LICENSE
         cp honk-artifact/VERSION package/custom/honk/prebuilt/VERSION
+        cp honk-artifact/SOURCE_TAG package/custom/honk/prebuilt/SOURCE_TAG
         echo "HONK_SOURCE_SHA=$(cat honk-artifact/SOURCE_SHA)" >> "$GITHUB_ENV"
+        echo "HONK_SOURCE_TAG=$(cat honk-artifact/SOURCE_TAG)" >> "$GITHUB_ENV"
         echo "HONK_BUILT_VERSION=$(cat honk-artifact/HONK_VERSION)" >> "$GITHUB_ENV"
         (cd package/custom/honk/prebuilt && sha256sum -c "$GITHUB_WORKSPACE/honk-artifact/SHA256SUMS")
         file package/custom/honk/prebuilt/honk-core
@@ -1271,7 +1307,74 @@ jobs:
           file "${core}"
           exit 1
         fi
-        echo "✅ 最终内核含 .BTF，honk-core/LuCI/geo/init 脚本均已进入设备 rootfs"
+
+        # 版本显示与后续在线升级：确认固件里记录的是上游 Beta 的 APK 版本，
+        # 二进制也真正包含该发布标签，而不只是包元数据改了个漂亮字符串。
+        db="${root}/lib/apk/db/installed"
+        test -s "$db"
+        installed_version() {
+          awk -v want="P:$1" '
+            BEGIN { RS=""; FS="\n" }
+            {
+              found=0; ver=""
+              for (i=1; i<=NF; i++) {
+                if ($i == want) found=1
+                if ($i ~ /^V:/) ver=substr($i, 3)
+              }
+              if (found) { print ver; exit }
+            }' "$db"
+        }
+        expected_version="$(cat package/custom/honk/prebuilt/VERSION)-r1"
+        actual_version="$(installed_version honk)"
+        echo "installed honk version: ${actual_version} (expected ${expected_version})"
+        if [ "$actual_version" != "$expected_version" ]; then
+          echo "::error::固件 honk 包版本是 ${actual_version:-缺失}，期望 ${expected_version}"
+          exit 1
+        fi
+        expected_tag="$(cat package/custom/honk/prebuilt/SOURCE_TAG)"
+        grep -aFq -- "$expected_tag" "$core" || {
+          echo "::error::honk-core 二进制中没有上游发布标签 ${expected_tag}"
+          exit 1
+        }
+        echo "honk-core embedded release tag: ${expected_tag}"
+
+        # APK 在线升级清单：签名公钥、daeuniverse 源、以及官方包需要的
+        # vmlinux-btf 虚拟提供者必须都在最终固件里。
+        test -s "${root}/etc/apk/keys/daeuniverse.pem"
+        grep -q '^https://openwrt.daeuniverse.org/25.12/packages/aarch64_cortex-a53/packages.adb$' \
+          "${root}/etc/apk/repositories.d/daeuniverse.list"
+        for pkg in daeuniverse-feed vmlinux-btf-builtin ddns-go luci-app-ddns-go luci-i18n-ddns-go-zh-cn; do
+          v="$(installed_version "$pkg")"
+          test -n "$v" || { echo "::error::固件未安装 ${pkg}"; exit 1; }
+          echo "  ✅ ${pkg} ${v}"
+        done
+
+        # DDNS-Go 已进入最终 rootfs，而不只是被 defconfig 选中。
+        for f in \
+          usr/bin/ddns-go etc/init.d/ddns-go etc/config/ddns-go \
+          usr/share/luci/menu.d/luci-app-ddns-go.json \
+          usr/share/rpcd/acl.d/luci-app-ddns-go.json \
+          www/luci-static/resources/view/ddns-go.js; do
+          test -e "${root}/${f}" || { echo "::error::DDNS-Go 固件缺少 /${f}"; exit 1; }
+        done
+
+        # 用户明确要求移除：UPnP IGD / PCP / NAT-PMP 均来自 miniupnpd。
+        if grep -Eq '^P:(luci-app-upnp|luci-i18n-upnp-zh-cn|miniupnpd-nftables|miniupnpd-iptables|frpc|zerotier|luci-app-frpc|luci-app-zerotier)$' "$db"; then
+          echo "::error::最终固件仍安装了要求移除的软件包"
+          grep -E '^P:(luci-app-upnp|luci-i18n-upnp-zh-cn|miniupnpd-nftables|miniupnpd-iptables|frpc|zerotier|luci-app-frpc|luci-app-zerotier)$' "$db"
+          exit 1
+        fi
+        for f in \
+          usr/sbin/miniupnpd etc/init.d/miniupnpd \
+          usr/share/luci/menu.d/luci-app-upnp.json \
+          www/luci-static/resources/view/upnp \
+          usr/sbin/frpc etc/init.d/zerotier; do
+          if [ -e "${root}/${f}" ]; then
+            echo "::error::最终固件仍包含要求移除的文件 /${f}"
+            exit 1
+          fi
+        done
+        echo "✅ 最终内核含 .BTF；${HONK_BUILT_VERSION}（APK ${actual_version}）/ 升级源 / DDNS-Go 已进入 rootfs；UPnP/NAT-PMP/PCP/frp/ZeroTier 均不存在"
 
     - name: Save toolchain cache
       # 保存条件 = 「key 没有精确存在」（cache-hit != 'true'）。
@@ -1342,11 +1445,14 @@ jobs:
           echo "- SoC: \`${SOC}\`"
           echo "- 机型: \`${PROFILE}\`"
           if [ "${HONK_ENABLED}" = "true" ]; then
-            echo "- honk: \`VliceFan/honk@${HONK_SOURCE_SHA:-unknown}\`（${HONK_BUILT_VERSION:-unknown}；静态 aarch64 musl，full：eBPF + Clash/Native API + doona + jemalloc + rprx）"
+            echo "- honk: \`VliceFan/honk@${HONK_SOURCE_TAG:-unknown}\` / commit \`${HONK_SOURCE_SHA:-unknown}\`（${HONK_BUILT_VERSION:-unknown}；APK 包版本 \`$(cat package/custom/honk/prebuilt/VERSION)-r1\`；静态 aarch64 musl，full：eBPF + Clash/Native API + doona + jemalloc + rprx）"
+            echo "- honk 在线升级：已装官方 daeuniverse 签名源、公钥和 vmlinux-btf-builtin；LuCI 的 Check for updates / Upgrade 可在官方发布更高版本后原地升级"
             echo "- 内核 BTF 与 honk 依赖：已在构建后校验（.BTF 段 + 内核配置 + rootfs）"
           else
             echo "- honk: 本次未启用"
           fi
+          echo "- 默认新增：DDNS-Go 及 LuCI 中文界面（服务默认关闭，配置后再启用）"
+          echo "- 默认精简：不预装 frp/frpc、ZeroTier、UPnP IGD、PCP、NAT-PMP 及对应 LuCI"
           echo "- 构建: $(date +'%Y-%m-%d %H:%M:%S %Z')"
         } > release.txt
         echo "status=success" >> "$GITHUB_OUTPUT"

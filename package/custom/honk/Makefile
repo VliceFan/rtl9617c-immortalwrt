@@ -1,6 +1,6 @@
 #
-# OpenWrt package: honk, built from the VliceFan/honk fork by the
-# "Build honk-core (aarch64 musl)" job in .github/workflows/openwrt-builder.yml.
+# OpenWrt package: honk, built from the upstream release tag present in the
+# VliceFan/honk fork by the "Build honk-core (aarch64 musl)" job.
 #
 # Unlike the daeuniverse package feed, this package consumes the static musl
 # honk-core produced by the fork's own Alpine build. It does not use an
@@ -9,6 +9,8 @@
 #
 # The init script, UCI defaults and sample configuration are taken from
 # daeuniverse/openwrt-packages (GPL-3.0-or-later); see THIRD-PARTY.md.
+# Package version 0.1.0_beta7-r1 and dependencies intentionally line up with
+# the signed public daeuniverse feed so LuCI can upgrade to a newer release.
 #
 PKG_DIR:=$(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 
@@ -17,7 +19,7 @@ include $(TOPDIR)/rules.mk
 PKG_NAME:=honk
 PKG_VERSION:=$(strip $(shell cat $(PKG_DIR)/prebuilt/VERSION 2>/dev/null))
 ifeq ($(strip $(PKG_VERSION)),)
-  PKG_VERSION:=0.1.0
+  PKG_VERSION:=0.1.0_beta7
 endif
 PKG_RELEASE:=1
 
@@ -32,20 +34,23 @@ define Package/honk
   SECTION:=net
   CATEGORY:=Network
   SUBMENU:=Web Servers/Proxies
-  TITLE:=honk eBPF transparent proxy (full, static musl)
+  TITLE:=honk eBPF transparent proxy (v0.1.0-beta.7, full, static musl)
   URL:=https://github.com/VliceFan/honk
   LICENSE:=GPL-3.0-only
   # honk's real TC/NFQUEUE datapath needs the veth pair, tc-bpf classifiers,
   # nftables queue expressions and nfnetlink_queue. The geo packages provide
   # the initial geoip.dat / geosite.dat copies searched by honk.
-  DEPENDS:=+kmod-veth +kmod-tun +kmod-sched-core +kmod-sched-bpf \
+  # libstdcpp + vmlinux-btf-builtin are not needed by this static binary, but
+  # the official signed package built from the same tag declares them. Ship
+  # both now so the first in-place upgrade to that package resolves cleanly.
+  DEPENDS:=+libstdcpp +vmlinux-btf-builtin +kmod-veth +kmod-tun +kmod-sched-core +kmod-sched-bpf \
            +kmod-nft-core +kmod-nft-queue +kmod-nfnetlink-queue \
            +kmod-nf-conntrack +v2ray-geoip +v2ray-geosite
 endef
 
 define Package/honk/description
   honk is a transparent proxy engine with an eBPF datapath. This build comes
-  from the VliceFan fork and enables the real TC/NFQUEUE and packet datapaths,
+  from upstream tag v0.1.0-beta.7 in the VliceFan fork and enables the real TC/NFQUEUE and packet datapaths,
   the Clash and native APIs, the embedded doona and doona-lite dashboards,
   jemalloc and the rprx protocol support. It is a static aarch64 musl binary.
   The kernel built by this repository supplies BTF and the required cgroup,
