@@ -1,6 +1,6 @@
 # Signed daeuniverse package feed for honk and its LuCI/API packages.
 #
-# Deliberately untagged: the firmware ships a locally built honk 0.1.0_beta7
+# Deliberately untagged: the firmware ships a locally built honk 0.1.0_beta8
 # from the same upstream tag, and LuCI's upgrade helper runs plain
 # `apk upgrade honk ...`. An installed untagged package must be able to move
 # to the newer package published here when upstream cuts a release.

@@ -94,14 +94,14 @@ on:
         default: false
         type: boolean
       honk:
-        description: '可选插件：honk 透明代理（从 VliceFan/honk 源码编译静态核心，含 eBPF/doona/LuCI）'
+        description: '可选插件：honk 透明代理（从 daeuniverse/honk 上游发布标签编译静态核心，含 eBPF/doona/LuCI）'
         required: false
         default: true
         type: boolean
       honk_ref:
-        description: 'honk 上游发布标签（默认 v0.1.0-beta.7；APK 版本号与二进制版本均从标签生成）'
+        description: 'honk 上游发布标签（默认 v0.1.0-beta.8；APK 版本号与二进制版本均从标签生成）'
         required: false
-        default: 'v0.1.0-beta.7'
+        default: 'v0.1.0-beta.8'
         type: string
       extra_packages:
         description: '额外编译的 package（空格或逗号分隔，如 luci-app-ttyd kmod-usb-storage；插件请优先用上面的勾选项）'
@@ -208,9 +208,10 @@ permissions:
   actions: write    # 删除旧 workflow run
 jobs:
   honk-ebpf:
-    # beta7 的发布流程是两段式的：先在 x86_64 用固定 nightly + rust-src +
-    # 官方 bpf-linker 编译与目标架构无关的 eBPF 对象，再交给 honk job 的
-    # Zig 交叉构建内嵌进 honk-core。build.rs 会直接找到这个预构建对象。
+    # honk 的静态 musl 构建脚本使用上游 release 的两段式流程：先在 x86_64
+    # 编译与目标架构无关的 eBPF 对象（固定 nightly + rust-src + 官方 bpf-linker），
+    # 再交给 arm64 job 的 Alpine 构建内嵌进 honk-core。不能跳过这一步，
+    # 否则 build-musl.sh verify 会因找不到预构建 eBPF 对象而退出。
     name: Build honk eBPF objects
     if: ${{ github.event.inputs.honk != 'false' }}
     runs-on: ubuntu-24.04
@@ -218,16 +219,16 @@ jobs:
     permissions:
       contents: read
     outputs:
-      # 把这次解析到的完整提交交给后面的 honk job，避免标签在两次
+      # 把这次解析到的完整提交交给后面的 arm64 job，避免 main 在两次
       # checkout 之间移动导致 eBPF 对象和 honk-core 来自不同提交。
       source_sha: ${{ steps.meta.outputs.sha }}
 
     steps:
-    - name: Checkout honk fork for eBPF
+    - name: Checkout honk release for eBPF
       uses: actions/checkout@v5
       with:
-        repository: VliceFan/honk
-        ref: ${{ github.event.inputs.honk_ref || 'v0.1.0-beta.7' }}
+        repository: daeuniverse/honk
+        ref: ${{ github.event.inputs.honk_ref || 'v0.1.0-beta.8' }}
         path: honk-src-ebpf
 
     - name: Record resolved honk commit
@@ -268,41 +269,36 @@ jobs:
         zstd -dc "$RUNNER_TEMP/bpf-linker.tar.zst" | tar -xf - -C "$CARGO_HOME/bin"
         "$CARGO_HOME/bin/bpf-linker" --version
 
-    - name: Build and verify beta7 eBPF object
+    - name: Build and verify legacy-tc eBPF objects
       working-directory: honk-src-ebpf
-      run: |
-        set -euo pipefail
-        # v0.1.0-beta.7 predates ci/ebpf-objects.sh; this is the exact release
-        # recipe from that tag's .github/workflows/release.yml.
-        cd crates/honk-ebpf
-        cargo build --release -Zbuild-std=core --target bpfel-unknown-none
-        readelf -S target/bpfel-unknown-none/release/honk-ebpf | grep -q '\.BTF'
+      run: sh ci/ebpf-objects.sh build legacy-tc
 
-    - name: Upload honk eBPF object
+    - name: Upload honk eBPF objects
       uses: actions/upload-artifact@main
       with:
         name: honk-ebpf-objects
-        path: honk-src-ebpf/crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+        path: honk-src-ebpf/crates/honk-ebpf/target/bpfel-unknown-none/release/prebuilt/
         retention-days: 3
         if-no-files-found: error
 
   honk:
-    # 把 honk-core 的 Rust/eBPF 构建从 OpenWrt 固件编译中拆出来。
-    # v0.1.0-beta.7 还没有后续的 Alpine 原生 musl 构建脚本，因此按该 tag
-    # 自己的发布工作流在 x86_64 上用 Zig 0.14.1 交叉编译 aarch64 musl。
+    # 把 honk-core 的 Rust/eBPF 构建从 OpenWrt 固件编译中拆出来：
+    #   - 用 GitHub 的 arm64 runner 和 honk 上游自己的 Alpine 静态 musl 配方；
+    #   - 不与 OpenWrt 的交叉工具链 / 磁盘峰值互相抢资源；
+    #   - 产物作为 artifact 交给 build job 安装进固件。
     name: Build honk-core (aarch64 musl)
     needs: [honk-ebpf]
     if: ${{ !cancelled() && needs.honk-ebpf.result == 'success' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     permissions:
       contents: read
 
     steps:
-    - name: Checkout honk fork
+    - name: Checkout honk release
       uses: actions/checkout@v5
       with:
-        repository: VliceFan/honk
+        repository: daeuniverse/honk
         ref: ${{ needs.honk-ebpf.outputs.source_sha }}
         path: honk-src
         fetch-depth: 0
@@ -312,7 +308,7 @@ jobs:
       uses: actions/download-artifact@main
       with:
         name: honk-ebpf-objects
-        path: honk-src/crates/honk-ebpf/target/bpfel-unknown-none/release
+        path: honk-src/crates/honk-ebpf/target/bpfel-unknown-none/release/prebuilt
 
     - name: Record honk source revision
       id: honk_meta
@@ -321,7 +317,7 @@ jobs:
         set -euo pipefail
         sha="$(git rev-parse HEAD)"
         tag="$(git describe --tags --exact-match --match 'v*' HEAD)"
-        # APK 版本语法与 SemVer 不同：v0.1.0-beta.7 要写成 0.1.0_beta7。
+        # APK 版本语法与 SemVer 不同：v0.1.0-beta.8 要写成 0.1.0_beta8。
         # 从实际检出的 tag 推导，保证包版本、二进制版本和上游发布一致。
         case "$tag" in
           v*-alpha.*|v*-beta.*|v*-rc.*)
@@ -347,89 +343,27 @@ jobs:
         echo "sha=${sha}" >> "$GITHUB_OUTPUT"
         echo "tag=${tag}" >> "$GITHUB_OUTPUT"
         echo "apk_version=${apk_version}" >> "$GITHUB_OUTPUT"
-        echo "Honk source: VliceFan/honk@${sha}"
+        echo "Honk source: daeuniverse/honk@${sha}"
         echo "Honk release: ${tag} (APK package version: ${apk_version})"
         {
           echo "### honk 源码"
           echo ""
-          echo "- 仓库：\`VliceFan/honk\`"
+          echo "- 仓库：\`daeuniverse/honk\`"
           echo "- 提交：\`${sha}\`"
           echo "- 发布标签：\`${tag}\`"
           echo "- APK 包版本：\`${apk_version}-r1\`"
         } >> "$GITHUB_STEP_SUMMARY"
 
-    - name: Read pinned honk Rust toolchains
-      id: toolchains
+    - name: Build full honk-core (static aarch64 musl)
       working-directory: honk-src
       run: |
         set -euo pipefail
-        stable="$(sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' rust-toolchain.toml)"
-        ebpf="$(sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' crates/honk-ebpf/rust-toolchain.toml)"
-        test -n "$stable" && test -n "$ebpf"
-        echo "stable=${stable}" >> "$GITHUB_OUTPUT"
-        echo "ebpf=${ebpf}" >> "$GITHUB_OUTPUT"
-        echo "honk Rust stable=${stable}, eBPF nightly=${ebpf}"
-
-    - name: Install honk Rust stable with aarch64 musl target
-      uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
-      with:
-        toolchain: ${{ steps.toolchains.outputs.stable }}
-        target: aarch64-unknown-linux-musl
-
-    - name: Install honk Rust nightly for embedded eBPF support
-      uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
-      with:
-        toolchain: ${{ steps.toolchains.outputs.ebpf }}
-        components: rust-src, llvm-tools
-
-    - name: Install honk cross-build system dependencies
-      working-directory: honk-src
-      run: |
-        set -euo pipefail
-        sudo apt-get -o Acquire::Retries=5 -qq update
-        sudo apt-get -o Acquire::Retries=5 -qq install -y \
-          clang llvm libbpf-dev pkg-config cmake libclang-dev zstd
-        source .github/ci/pins.env
-        curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
-          -o "$RUNNER_TEMP/bpf-linker.tar.zst" \
-          "https://github.com/aya-rs/bpf-linker/releases/download/v${BPF_LINKER_VERSION}/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
-        echo "${BPF_LINKER_SHA256}  $RUNNER_TEMP/bpf-linker.tar.zst" | sha256sum -c -
-        zstd -dc "$RUNNER_TEMP/bpf-linker.tar.zst" | tar -xf - -C "$CARGO_HOME/bin"
-        "$CARGO_HOME/bin/bpf-linker" --version
-
-    - name: Install Zig 0.14.1 for beta7 cross build
-      uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
-      with:
-        version: 0.14.1
-
-    - name: Fetch doona for embedded UI
-      working-directory: honk-src
-      run: |
-        set -euo pipefail
-        dir="$(ci/fetch-doona.sh)"
-        echo "HONK_DOONA_DIR=${dir}" >> "$GITHUB_ENV"
-
-    - name: Build full honk-core (aarch64 musl via beta7 Zig recipe)
-      working-directory: honk-src
-      env:
-        HONK_TARGET: aarch64-unknown-linux-musl
-      run: |
-        set -euo pipefail
-        T="$HONK_TARGET"
-        export ZIGCC_TARGET="${T/-unknown/}"
-        L="$(printf '%s' "$T" | tr '-' '_')"
-        U="$(printf '%s' "$T" | tr 'a-z-' 'A-Z_')"
-        eval "export CC_${L}=\$PWD/ci/zigcc"
-        eval "export CXX_${L}=\$PWD/ci/zigcxx"
-        eval "export CARGO_TARGET_${U}_LINKER=\$PWD/ci/zigcc"
-        eval "export CARGO_TARGET_${U}_RUSTFLAGS='-C link-self-contained=no'"
-        BINDGEN_EXTRA_CLANG_ARGS="$(ci/zig-bindgen-env "$ZIGCC_TARGET")"
-        export BINDGEN_EXTRA_CLANG_ARGS
-        # honk build.rs takes the release version from GITHUB_REF. The host
-        # workflow's ref is the firmware repo, so point it at honk's tag.
-        export GITHUB_REF="refs/tags/${{ steps.honk_meta.outputs.tag }}"
-        cargo build --release -p honk-core --no-default-features \
-          --features ebpf,rprx,clash-api,native-ui,jemalloc --target "$T"
+        # 与 honk 上游 release.yml 的 full 一样的特性集合：真实 eBPF 数据面、
+        # Clash API、内嵌 doona/doona-lite 的 Native API、rprx 协议支持和 jemalloc。
+        doona_dir="$(bash ci/fetch-doona.sh)"
+        export HONK_DOONA_DIR="$doona_dir"
+        bash ci/build-musl.sh honk-core --no-default-features \
+          --features ebpf,rprx,clash-api,native-ui,jemalloc
 
     - name: Verify and stage honk-core
       working-directory: honk-src
@@ -437,6 +371,7 @@ jobs:
         set -euo pipefail
         bin="target/aarch64-unknown-linux-musl/release/honk-core"
         test -x "$bin"
+        # build-musl.sh 已检查 PT_INTERP / DT_NEEDED；这里再留一份可读记录。
         file "$bin"
         if readelf -l "$bin" | grep -q INTERP; then
           echo "::error::honk-core 不是静态二进制"
@@ -446,22 +381,20 @@ jobs:
           echo "::error::honk-core 仍依赖动态库"
           exit 1
         fi
-        # beta7 的 aarch64 二进制不能在 x86_64 runner 上直接 --version；
-        # 验证 build.rs 嵌入的 release 标签字符串（与上游打包校验一致）。
-        tag="${{ steps.honk_meta.outputs.tag }}"
-        if ! grep -aFq -- "$tag" "$bin"; then
-          echo "::error::honk-core 二进制中没有预期的发布标签 ${tag}"
+        version="$("$bin" --version)"
+        echo "honk version: ${version}"
+        expected="honk-core ${{ steps.honk_meta.outputs.tag }}"
+        if [ "$version" != "$expected" ]; then
+          echo "::error::honk-core 版本不符：期望 '$expected'，实际 '$version'"
           exit 1
         fi
-        version="honk-core ${tag}"
-        echo "honk version (embedded): ${version}"
         out="$GITHUB_WORKSPACE/honk-artifact"
         mkdir -p "$out"
         install -m 0755 "$bin" "$out/honk-core"
         cp LICENSE "$out/LICENSE"
-        # 与官方 daeuniverse feed 同名的可比较 APK 版本（v0.1.0-beta.7 ->
-        # 0.1.0_beta7，PKG_RELEASE=1 后为 0.1.0_beta7-r1），后续发布的
-        # 0.1.0_beta8 等更高版本才能被 LuCI 的 apk upgrade 识别为升级。
+        # 与官方 daeuniverse feed 同名的可比较 APK 版本（v0.1.0-beta.8 ->
+        # 0.1.0_beta8，PKG_RELEASE=1 后为 0.1.0_beta8-r1），后续发布的
+        # 0.1.0_beta9 等更高版本才能被 LuCI 的 apk upgrade 识别为升级。
         printf '%s\n' "${{ steps.honk_meta.outputs.apk_version }}" > "$out/VERSION"
         printf '%s\n' "$version" > "$out/HONK_VERSION"
         printf '%s\n' "${{ steps.honk_meta.outputs.tag }}" > "$out/SOURCE_TAG"
@@ -1511,7 +1444,7 @@ jobs:
           echo "- SoC: \`${SOC}\`"
           echo "- 机型: \`${PROFILE}\`"
           if [ "${HONK_ENABLED}" = "true" ]; then
-            echo "- honk: \`VliceFan/honk@${HONK_SOURCE_TAG:-unknown}\` / commit \`${HONK_SOURCE_SHA:-unknown}\`（${HONK_BUILT_VERSION:-unknown}；APK 包版本 \`$(cat package/custom/honk/prebuilt/VERSION)-r1\`；静态 aarch64 musl，full：eBPF + Clash/Native API + doona + jemalloc + rprx）"
+            echo "- honk: \`daeuniverse/honk@${HONK_SOURCE_TAG:-unknown}\` / commit \`${HONK_SOURCE_SHA:-unknown}\`（${HONK_BUILT_VERSION:-unknown}；APK 包版本 \`$(cat package/custom/honk/prebuilt/VERSION)-r1\`；静态 aarch64 musl，full：eBPF + Clash/Native API + doona + jemalloc + rprx）"
             echo "- honk 在线升级：已装官方 daeuniverse 签名源、公钥和 vmlinux-btf-builtin；LuCI 的 Check for updates / Upgrade 可在官方发布更高版本后原地升级"
             echo "- 内核 BTF 与 honk 依赖：已在构建后校验（.BTF 段 + 内核配置 + rootfs）"
           else

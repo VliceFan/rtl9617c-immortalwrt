@@ -7,9 +7,8 @@
 
 与原打包方式的主要差异：
 
-- `honk/Makefile` 只封装本仓库 Actions 从 `VliceFan/honk` 源码编译出的静态
-  aarch64 musl `honk-core`，不下载外部预编译归档；本地包版本与官方 feed 的
-  `0.1.0_beta7-r1` 对齐。
+- `honk/Makefile` 只封装本仓库 Actions 从 `daeuniverse/honk` 官方发布标签源码编译出的
+  静态 aarch64 musl `honk-core`，不下载外部预编译归档；当前包版本为 `0.1.0_beta8-r1`。
 - 产物在每次工作流运行时重新编译 `honk-core`、eBPF 对象及内嵌的 doona UI。
 - LuCI 页面与共享库保持原样，供 LuCI 中配置和启停 honk 使用。
 - `daeuniverse-feed/files/public-key.pem` 是
@@ -19,9 +18,11 @@
 - `vmlinux-btf-builtin/Makefile` 复制自同一上游提交；它只提供空的
   `vmlinux-btf` 虚拟依赖，让本固件的内置 BTF 内核可以承接官方动态 honk 包的升级。
 
+# honk 源码构建来源
+
 `honk/src` 不提交到本仓库；工作流的独立 `honk` job 从
-[`VliceFan/honk`](https://github.com/VliceFan/honk) 检出上游发布标签
-`v0.1.0-beta.7`（提交 `f7415d0ac505e330cf22bda562719d396e6b9a26`）并用官方静态 musl
+[`daeuniverse/honk`](https://github.com/daeuniverse/honk) 检出官方发布标签
+`v0.1.0-beta.8` 并用官方静态 musl
 构建脚本 `ci/build-musl.sh` 编译。构建时固定工具链、doona 与 bpf-linker
 版本，均读取该提交中的 `rust-toolchain.toml`、`crates/honk-ebpf/rust-toolchain.toml`
 和 `.github/ci/pins.env`。

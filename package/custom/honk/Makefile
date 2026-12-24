@@ -1,15 +1,15 @@
 #
-# OpenWrt package: honk, built from the upstream release tag present in the
-# VliceFan/honk fork by the "Build honk-core (aarch64 musl)" job.
+# OpenWrt package: honk, built from an official daeuniverse/honk release tag
+# by the "Build honk-core (aarch64 musl)" job.
 #
 # Unlike the daeuniverse package feed, this package consumes the static musl
-# honk-core produced by the fork's own Alpine build. It does not use an
+# honk-core produced by honk's own Alpine build. It does not use an
 # OpenWrt-built shared binary or a vmlinux-btf package: the Taurus kernel in
 # this repository is built with its own BTF.
 #
 # The init script, UCI defaults and sample configuration are taken from
 # daeuniverse/openwrt-packages (GPL-3.0-or-later); see THIRD-PARTY.md.
-# Package version 0.1.0_beta7-r1 and dependencies intentionally line up with
+# Package version (default 0.1.0_beta8-r1) and dependencies intentionally line up with
 # the signed public daeuniverse feed so LuCI can upgrade to a newer release.
 #
 PKG_DIR:=$(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
@@ -19,7 +19,7 @@ include $(TOPDIR)/rules.mk
 PKG_NAME:=honk
 PKG_VERSION:=$(strip $(shell cat $(PKG_DIR)/prebuilt/VERSION 2>/dev/null))
 ifeq ($(strip $(PKG_VERSION)),)
-  PKG_VERSION:=0.1.0_beta7
+  PKG_VERSION:=0.1.0_beta8
 endif
 PKG_RELEASE:=1
 
@@ -34,8 +34,8 @@ define Package/honk
   SECTION:=net
   CATEGORY:=Network
   SUBMENU:=Web Servers/Proxies
-  TITLE:=honk eBPF transparent proxy (v0.1.0-beta.7, full, static musl)
-  URL:=https://github.com/VliceFan/honk
+  TITLE:=honk eBPF transparent proxy (full, static musl)
+  URL:=https://github.com/daeuniverse/honk
   LICENSE:=GPL-3.0-only
   # honk's real TC/NFQUEUE datapath needs the veth pair, tc-bpf classifiers,
   # nftables queue expressions and nfnetlink_queue. The geo packages provide
@@ -50,7 +50,7 @@ endef
 
 define Package/honk/description
   honk is a transparent proxy engine with an eBPF datapath. This build comes
-  from upstream tag v0.1.0-beta.7 in the VliceFan fork and enables the real TC/NFQUEUE and packet datapaths,
+  from an official upstream release tag and enables the real TC/NFQUEUE and packet datapaths,
   the Clash and native APIs, the embedded doona and doona-lite dashboards,
   jemalloc and the rprx protocol support. It is a static aarch64 musl binary.
   The kernel built by this repository supplies BTF and the required cgroup,
