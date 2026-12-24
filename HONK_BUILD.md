@@ -30,8 +30,8 @@ UPnP IGD / PCP / NAT-PMP**（miniupnpd 的两个变体和 luci-app-upnp 都不�
 
 | Job | 作用 |
 | --- | --- |
-| `honk-ebpf`（`ubuntu-24.04`） | 按 honk 上游 release 流程，用固定 nightly、`rust-src` 和官方 bpf-linker 源码编译 `legacy-tc` eBPF 对象并上传 Artifact；同时输出解析后的源码提交 SHA |
-| `honk`（`ubuntu-24.04-arm`） | 检出 `VliceFan/honk`，用其 `ci/build-musl.sh` 在 Alpine 容器内原生编译静态 aarch64 musl 核心，上传 `honk-core-aarch64-musl` Artifact |
+| `honk-ebpf`（`ubuntu-24.04`） | 按 beta.7 标签自己的发布流程，用固定 nightly、`rust-src` 和官方 bpf-linker 编译 `bpfel-unknown-none` eBPF 对象并验证 `.BTF`，上传 Artifact；同时输出解析后的源码提交 SHA |
+| `honk`（`ubuntu-24.04`） | 检出 `VliceFan/honk` 的发布标签，按该标签的发布工作流安装 stable/nightly 和 Zig 0.14.1，交叉编译静态 aarch64 musl 核心并上传 `honk-core-aarch64-musl` Artifact |
 | `build`（`ubuntu-24.04`） | 下载上面的 Artifact、更新 feeds、`make defconfig`、编译固件，校验后上传固件 Artifact 并发布 Release |
 
 `honk` 关闭时两个 honk job 都会跳过，固件 job 不安装 honk 包。若启用 honk 后
@@ -53,9 +53,13 @@ ebpf,rprx,clash-api,native-ui,jemalloc
 - `clash-api`：Clash 兼容 API，默认只监听 `127.0.0.1:9090`。
 - `rprx`：VLESS/VMess 等所需协议支持；`jemalloc` 为 honk 上游 full 版的分配器。
 
-它由 honk 的 `ci/build-musl.sh` 在 Alpine 3.24 内编译。工具链、eBPF  nightly、
-bpf-linker 与 doona 的版本均读取检出提交中的 `rust-toolchain.toml`、
-`crates/honk-ebpf/rust-toolchain.toml` 与 `.github/ci/pins.env`，不是本仓库另写的漂移版本。
+`v0.1.0-beta.7` 早于 honk 后来的 `ci/build-musl.sh`，所以这里按该 tag 自带的
+`.github/workflows/release.yml` 配方构建：stable 工具链装 aarch64 musl target，
+nightly 编译 eBPF 对象，使用 `ci/zigcc`、`ci/zigcxx`、`ci/zig-bindgen-env` 和
+Zig 0.14.1 交叉编译。工具链、eBPF nightly、bpf-linker 与 doona 的版本均读取检出源码中的
+`rust-toolchain.toml`、`crates/honk-ebpf/rust-toolchain.toml` 与 `.github/ci/pins.env`。
+执行 `cargo build` 时把 `GITHUB_REF` 临时设为 `refs/tags/v0.1.0-beta.7`，这样 build.rs
+嵌进二进制的是 `v0.1.0-beta.7`，而不是 GitHub 宿主工作流的 `master`。
 Artifact 里的 `SOURCE_TAG`、`SOURCE_SHA`、`HONK_VERSION`、`VERSION` 与 `SHA256SUMS`
 记录本次来源与校验和。工作流从检出标签自动生成 apk 合法版本：
 `v0.1.0-beta.7` → `0.1.0_beta7`（加 `PKG_RELEASE=1` 后即官方 feed 的 `0.1.0_beta7-r1`），
